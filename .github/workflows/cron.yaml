@@ -1,9 +1,16 @@
 name: cron-job
 on:
+  # GitHubのcronは1日に数回しか起動しなくなったため、予備として残す
+  # (本命は外部cron(cron-job.org)からworkflow_dispatchで5分おきに起動する)
   schedule:
     - cron: '*/5 0-16 * * *'
-  # 手動でも実行できるようにする
+  # 外部cronからの起動・手動実行
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'サイトの利用時間外でも実行する(動作確認用)'
+        type: boolean
+        default: false
 permissions:
   # リアクションで追加されたskipする日付をcommitするため
   contents: write
@@ -54,11 +61,15 @@ jobs:
           USER_PASSWORD: ${{secrets.USER_PASSWORD}}
           SLACK_BOT_TOKEN: ${{secrets.SLACK_BOT_TOKEN}}
           SLACK_CHANNEL: ${{secrets.SLACK_CHANNEL}}
-          # cronの起動が遅延・間引かれるため、1回の起動の中で繰り返し空きを確認する
+          # GitHubのcronは起動が遅延・間引かれるため、1回の起動の中で繰り返し空きを確認する
           # (間隔はサイトへの負荷とのバランスで2分にしている)
           # なお起動が遅れた場合でも、日本時間2:00(サイトの利用終了)でループを打ち切る
-          LOOP_MINUTES: 50
+          # 外部cronから5分おきに起動される場合は、1回だけ確認して終了する
+          LOOP_MINUTES: ${{ github.event_name == 'schedule' && 50 || 0 }}
           CHECK_INTERVAL_SECONDS: 120
+          # 同じ枠は60分経つまで再通知しない(5分おきの起動で連投しないように)
+          RENOTIFY_MINUTES: 60
+          FORCE_RUN: ${{ inputs.force }}
       # リアクションで追加されたskipする日付を反映する(テストが失敗した場合も反映する)
       - name: Commit skip-dates.json
         if: always()
