@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { SKIP_MARKER, SkipDates, dateAfterMonthsInJst, extractSkipDates, isSiteOpenInJst, isSkipDate, isSkipReaction, loadSkipDates, loopDeadline, todayInJst } from '../utils';
+import { SKIP_MARKER, SkipDates, dateAfterMonthsInJst, extractRecentlyNotifiedSlots, extractSkipDates, isSiteOpenInJst, isSkipDate, isSkipReaction, loadSkipDates, loopDeadline, todayInJst } from '../utils';
 
 /** テスト用の未来の日付(過去日として除外されないよう常に1ヶ月後を使う) */
 const FUTURE_DATE = dateAfterMonthsInJst(1);
@@ -134,5 +134,29 @@ test.describe('loadSkipDates', () => {
     const loaded = loadSkipDates();
     expect(Array.isArray(loaded.yearly)).toBe(true);
     expect(Array.isArray(loaded.oneTime)).toBe(true);
+  });
+});
+
+test.describe('extractRecentlyNotifiedSlots', () => {
+  const now = Date.UTC(2026, 11, 12, 3, 0);
+  const MINUTE = 60 * 1000;
+  // 実際の通知と同じ形式のメッセージ(tsはSlackと同じく秒の文字列)
+  const message = (date: string, times: string[], minutesAgo: number) => ({
+    ts: String((now - minutesAgo * MINUTE) / 1000),
+    text: `<!channel>12月20日 に空きがあります📣\nhttps://example.com${times.map(time => `\n・ ${time}`).join('')}\nこの日付を予約しない場合は 🙅 を付けてください ${SKIP_MARKER(date)}`
+  });
+
+  test('期間内の通知から日付と時間帯の組を取り出す', () => {
+    const slots = extractRecentlyNotifiedSlots([message('20261220', ['09:00~12:00', '19:00~22:00'], 10)], now, 60);
+    expect([...slots]).toEqual(['20261220_09:00~12:00', '20261220_19:00~22:00']);
+  });
+
+  test('期間より前の通知は無視する', () => {
+    expect(extractRecentlyNotifiedSlots([message('20261220', ['19:00~22:00'], 61)], now, 60).size).toBe(0);
+  });
+
+  test('マーカーのないメッセージは無視する', () => {
+    const other = { ts: String(now / 1000), text: '・ 19:00~22:00' };
+    expect(extractRecentlyNotifiedSlots([other], now, 60).size).toBe(0);
   });
 });

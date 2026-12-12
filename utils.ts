@@ -115,7 +115,7 @@ export function isSkipDate(date: string, skipDates: SkipDates): boolean {
 
 // メッセージ一覧から、skipリアクションが付いていて未登録の日付を取り出す
 export function extractSkipDates(
-  messages: { text?: string; reactions?: { name?: string }[] }[],
+  messages: SlackMessage[],
   skipDates: SkipDates
 ): string[] {
   const dates: string[] = [];
@@ -136,8 +136,11 @@ export function extractSkipDates(
   return dates;
 }
 
-// 通知メッセージに付いたリアクションを読み取り、skipする日付に反映する(追加された日付を返す)
-export async function syncSkipDatesFromReactions(): Promise<string[]> {
+/** Slackから取得したメッセージ(必要な項目のみ) */
+export type SlackMessage = { ts?: string; text?: string; reactions?: { name?: string }[] };
+
+// 通知先チャンネルの直近のメッセージを取得する(本番以外は空を返す)
+export async function fetchRecentMessages(): Promise<SlackMessage[]> {
   if (!process.env.PRODUCTION || !process.env.SLACK_CHANNEL) return [];
 
   const client = new WebClient(process.env.SLACK_BOT_TOKEN);
@@ -147,13 +150,37 @@ export async function syncSkipDatesFromReactions(): Promise<string[]> {
     oldest,
     limit: 200
   });
+  return history.messages || [];
+}
+
+// 通知メッセージに付いたリアクションを読み取り、skipする日付に反映する(追加された日付を返す)
+export function syncSkipDatesFromReactions(messages: SlackMessage[]): string[] {
+  if (!process.env.PRODUCTION || !process.env.SLACK_CHANNEL) return [];
 
   const skipDates = loadSkipDates();
-  const added = extractSkipDates(history.messages || [], skipDates);
+  const added = extractSkipDates(messages, skipDates);
   skipDates.oneTime.push(...added);
   // 追加がない場合も、過去になった日付を削除するために保存する
   saveSkipDates(skipDates);
   return added;
+}
+
+// 直近windowMinutes分以内に通知済みの枠(`${YYYYMMDD}_${時間帯}`)を返す
+// 起動ごとに状態を持てないため、Slackに送った通知メッセージを記録として使う
+export function extractRecentlyNotifiedSlots(messages: SlackMessage[], now: number, windowMinutes: number): Set<string> {
+  const slots = new Set<string>();
+  const since = now - windowMinutes * 60 * 1000;
+  messages.forEach(message => {
+    if (Number(message.ts || 0) * 1000 < since) return;
+    const text = message.text || '';
+    const date = text.match(/\(skip:(\d{8})\)/)?.[1];
+    if (!date) return;
+    // 「・ 19:00~22:00」の行から時間帯を取り出す
+    for (const match of text.matchAll(/^・ (\d{2}:\d{2}~\d{2}:\d{2})$/gm)) {
+      slots.add(`${date}_${match[1]}`);
+    }
+  });
+  return slots;
 }
 
 // Slackでメッセージを送る

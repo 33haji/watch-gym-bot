@@ -1,5 +1,5 @@
 import { test, Page } from '@playwright/test';
-import { SKIP_MARKER, SkipDates, dateAfterMonthsInJst, isSiteOpenInJst, isSkipDate, loadSkipDates, loopDeadline, postMessageToSlack, syncSkipDatesFromReactions, todayInJst } from '../utils';
+import { SKIP_MARKER, SkipDates, dateAfterMonthsInJst, extractRecentlyNotifiedSlots, fetchRecentMessages, isSiteOpenInJst, isSkipDate, loadSkipDates, loopDeadline, postMessageToSlack, syncSkipDatesFromReactions, todayInJst } from '../utils';
 
 /** 区分ごとの時間一覧 */
 const TIMES_MAP = {
@@ -14,6 +14,8 @@ const TOP_PAGE = 'https://www.shinjuku.eprs.jp/regasu/web/index.jsp';
 const CHECK_INTERVAL_SECONDS = Number(process.env.CHECK_INTERVAL_SECONDS || 60);
 /** 空きの確認を繰り返す時間(分)。0の場合は1回だけ確認して終了する */
 const LOOP_MINUTES = Number(process.env.LOOP_MINUTES || 0);
+/** 同じ枠を再び通知するまでの時間(分)。外部cronで頻繁に起動されても同じ空きを連投しないようにする */
+const RENOTIFY_MINUTES = Number(process.env.RENOTIFY_MINUTES || 60);
 
 /** 空きが見つかった日付 */
 type Availability = { date: string; label: string; times: string[] };
@@ -91,8 +93,11 @@ async function checkAvailableDatetime(page: Page, skipDates: SkipDates, availabi
 
 // 空きを1回チェックして、まだ通知していない空きがあれば通知する
 async function checkAndNotify(page: Page, notified: Set<string>) {
+  const messages = await fetchRecentMessages();
+  // 前回までの起動で最近通知した枠は、この実行で通知済みのものとして扱う
+  extractRecentlyNotifiedSlots(messages, Date.now(), RENOTIFY_MINUTES).forEach(slot => notified.add(slot));
   // 通知に付いたリアクションを読み取ってskipする日付に反映する
-  const addedSkipDates = await syncSkipDatesFromReactions();
+  const addedSkipDates = syncSkipDatesFromReactions(messages);
   /** skipする日付(skip-dates.jsonで管理。リアクションからも追加される) */
   const skipDates = loadSkipDates();
   if (addedSkipDates.length) {
@@ -159,10 +164,10 @@ async function login(page: Page) {
 
 test('空きがあるかどうかチェック', async ({ page }) => {
   const startedAt = Date.now();
-  // cronの起動は大きく遅延するため、利用時間外まで押し出された場合は何もせず終了する
-  // (手動実行は動作確認のためスキップしない)
-  const isScheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
-  test.skip(isScheduled && !isSiteOpenInJst(startedAt), 'サイトの利用時間外のため実行しません');
+  // cronの起動の遅延や外部cronの設定ミスで利用時間外に起動された場合は何もせず終了する
+  // (ローカル実行と、手動実行でforceを指定した場合は動作確認のためスキップしない)
+  const skipOutsideHours = !!process.env.GITHUB_ACTIONS && process.env.FORCE_RUN !== 'true';
+  test.skip(skipOutsideHours && !isSiteOpenInJst(startedAt), 'サイトの利用時間外のため実行しません');
 
   /** 空きの確認を打ち切る時刻(起動からLOOP_MINUTES後、または日本時間の利用終了時刻の早い方) */
   const deadline = loopDeadline(startedAt, LOOP_MINUTES);
