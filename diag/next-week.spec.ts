@@ -20,10 +20,16 @@ test('翌週ボタンの診断', async ({ page }) => {
   await page.waitForTimeout(1000);
   await page.locator('#bname').selectOption({ value: '1000_1030' });
   await page.locator('#purpose').selectOption({ value: '24_210' });
+  const waitTable = async (prev: string | null) => {
+    const t = Date.now();
+    const ok = await page.waitForFunction(([sel, p]) => { const th = document.querySelector(sel); return !!th && th.textContent !== p; },
+      ['#week-info thead th[scope="col"]', prev] as const, { timeout: 15000 }).then(() => true, () => false);
+    log(`waitTable ok=${ok} ${Date.now() - t}ms`);
+  };
   await page.locator('#btn-go').click();
-  await page.waitForTimeout(1000);
+  await waitTable(null);
 
-  for (let week = 0; week < 20; week++) {
+  for (let week = 0; week < 11; week++) {
     const ths = page.locator('#week-info thead th[scope="col"]');
     const n = await ths.count();
     const texts: string[] = [];
@@ -42,7 +48,8 @@ test('翌週ボタンの診断', async ({ page }) => {
       log('messages:', JSON.stringify(alerts));
       break;
     }
+    const prev = n ? await ths.first().textContent() : null;
     await page.locator('#next-week').click();
-    await page.waitForTimeout(1000);
+    await waitTable(prev);
   }
 });
