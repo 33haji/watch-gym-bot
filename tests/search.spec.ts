@@ -16,6 +16,10 @@ const CHECK_INTERVAL_SECONDS = Number(process.env.CHECK_INTERVAL_SECONDS || 60);
 const LOOP_MINUTES = Number(process.env.LOOP_MINUTES || 0);
 /** 同じ枠を再び通知するまでの時間(分)。外部cronで頻繁に起動されても同じ空きを連投しないようにする */
 const RENOTIFY_MINUTES = Number(process.env.RENOTIFY_MINUTES || 60);
+/** 週表示の日付の列 */
+const WEEK_HEADERS = '#week-info thead th[scope="col"]';
+/** 週表示の表や「翌週」ボタンが表示されるのを待つ時間(ミリ秒)。サイトの応答が遅いことがあるため長めにとる */
+const PAGE_LOAD_TIMEOUT = 15 * 1000;
 
 /** 空きが見つかった日付 */
 type Availability = { date: string; label: string; times: string[] };
@@ -32,9 +36,21 @@ async function notifyAnomaly(key: string, message: string) {
   await postMessageToSlack(message);
 }
 
+// 週表示の表が表示されるまで待つ
+// 固定時間だけ待つと、応答が遅い時に表示前の画面を読んでしまう(今週分が抜けたり、「翌週」ボタンが無いと誤判定したりする)
+// previousFirstHeaderを渡した場合は、先頭の日付がそれから変わる(=次の週が表示される)まで待つ
+async function waitForWeekTable(page: Page, previousFirstHeader?: string | null) {
+  await page.waitForFunction(([selector, previous]) => {
+    const th = document.querySelector(selector);
+    return !!th && th.textContent !== previous;
+  }, [WEEK_HEADERS, previousFirstHeader ?? null] as const, { timeout: PAGE_LOAD_TIMEOUT })
+    // 表示されない場合はそのまま進め、日付が取れないことを後段の異常検知で通知する
+    .catch(() => {});
+}
+
 /** 対象の月の中で空きがあるかチェックする関数 */
 async function checkAvailableDatetime(page: Page, skipDates: SkipDates, availabilities: Availability[], stats: ScanStats): Promise<boolean> {
-  const tableTheads = await page.locator('#week-info thead th[scope="col"]');
+  const tableTheads = page.locator(WEEK_HEADERS);
   const tableTheadsLength = await tableTheads.count();
   stats.columns += tableTheadsLength;
   for (let i = 0; i < tableTheadsLength; i++) {
@@ -81,13 +97,16 @@ async function checkAvailableDatetime(page: Page, skipDates: SkipDates, availabi
     }
   }
   // 次の週へ遷移して再びチェック
+  // 表示途中で判定しないよう、ボタンが表示されるまで少し待ってから無いと判断する
   const nextWeek = page.locator('#next-week');
-  if (!await nextWeek.count()) {
+  const hasNextWeek = await nextWeek.waitFor({ state: 'attached', timeout: PAGE_LOAD_TIMEOUT }).then(() => true, () => false);
+  if (!hasNextWeek) {
     await notifyAnomaly('next-week', '「翌週」ボタンが見つかりませんでした⚠️ サイトの構造が変わった可能性があります。');
     return false;
   }
+  const firstHeader = tableTheadsLength ? await tableTheads.first().textContent() : null;
   await nextWeek.click();
-  await page.waitForTimeout(1000);
+  await waitForWeekTable(page, firstHeader);
   return await checkAvailableDatetime(page, skipDates, availabilities, stats);
 }
 
@@ -109,7 +128,7 @@ async function checkAndNotify(page: Page, notified: Set<string>) {
   await page.locator('#bname').selectOption({ value: '1000_1030' }); // 四谷スポーツスクエア
   await page.locator('#purpose').selectOption({ value: '24_210' }); // バレーボール
   await page.locator('#btn-go').click();
-  await page.waitForTimeout(1000);
+  await waitForWeekTable(page);
 
   // 再起的に関数を呼び出して全ての日付をチェックする
   const availabilities: Availability[] = [];
