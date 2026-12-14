@@ -1,0 +1,23 @@
+# 一時的な診断用(「翌週」ボタンが見つからない原因の調査)。Slackへの投稿やcommitはしない
+name: diag-next-week
+on:
+  # workflow_dispatchはデフォルトブランチにあるワークフローしか起動できないため、このブランチへのpushで起動する
+  push:
+    branches: [diag/next-week]
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run diagnosis
+        run: npx playwright test diag/next-week.spec.ts --config=diag/playwright.config.ts
+        env:
+          USER_ID: ${{secrets.USER_ID}}
+          USER_PASSWORD: ${{secrets.USER_PASSWORD}}
